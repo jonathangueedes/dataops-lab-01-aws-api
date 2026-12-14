@@ -9,6 +9,8 @@ Before changing anything, read the umbrella context:
 3. <https://github.com/jonathangueedes/dataops/blob/main/docs/aws-emulator.md>
 4. <https://github.com/jonathangueedes/dataops/blob/main/docs/architecture.md>
 
+5. `SPEC.md` (implementation specification for this lab)
+
 ## Local scope
 
 Run the official AWS Emulator locally and provide a reproducible AWS API control plane for the other labs.
