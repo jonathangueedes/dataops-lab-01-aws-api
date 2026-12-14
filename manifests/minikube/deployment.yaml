@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aws-emulator
+  namespace: dataops-lab-01
+  labels:
+    app: aws-emulator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: aws-emulator
+  template:
+    metadata:
+      labels:
+        app: aws-emulator
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: aws-emulator
+          image: dataops/aws-emulator:1.0.1233
+          imagePullPolicy: IfNotPresent
+          args: ["-p", "9297"]
+          env:
+            - name: HOME
+              value: /home/emulator
+            - name: EMULATOR_BIND_ADDRESS
+              value: "0.0.0.0"
+            - name: EMULATOR_TELEMETRY
+              value: "off"
+          ports:
+            - name: https
+              containerPort: 9297
+          volumeMounts:
+            - name: emulator-home
+              mountPath: /home/emulator/.aws/emulator
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  curl -fsS --cacert /home/emulator/.aws/emulator/9297/ca.pem
+                  https://127.0.0.1:9297/__admin/health
+            initialDelaySeconds: 2
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  curl -fsS --cacert /home/emulator/.aws/emulator/9297/ca.pem
+                  https://127.0.0.1:9297/__admin/health
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "2Gi"
+      volumes:
+        - name: emulator-home
+          persistentVolumeClaim:
+            claimName: aws-emulator-home

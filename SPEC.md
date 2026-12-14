@@ -1,6 +1,6 @@
 # SPEC — Lab 01: AWS API local
 
-Status: **specification only**. No implementation yet.
+Status: **implemented** (see `README.md`).
 
 ## Goal
 

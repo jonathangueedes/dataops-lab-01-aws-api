@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository is the implementation shell for **DataOps Lab 01 — AWS API local**.
+This repository is the implementation of **DataOps Lab 01 — AWS API local**.
 
 Before changing anything, read the umbrella context:
 
@@ -8,7 +8,6 @@ Before changing anything, read the umbrella context:
 2. <https://github.com/jonathangueedes/dataops/blob/main/docs/handoff.md>
 3. <https://github.com/jonathangueedes/dataops/blob/main/docs/aws-emulator.md>
 4. <https://github.com/jonathangueedes/dataops/blob/main/docs/architecture.md>
-
 5. `SPEC.md` (implementation specification for this lab)
 
 ## Local scope
@@ -19,23 +18,34 @@ In scope: S3, SQS, SNS, DynamoDB, Lambda, Step Functions, generated CA/credentia
 
 ## Current state
 
-Shell only. No implementation. `make up` is a placeholder. The README contains the lab architecture in Mermaid.
+Implemented. The Compose path is tested with `make up`, `make test`, and `make down`.
+The minikube manifests are present; the host test path uses `kubectl port-forward`
+because the generated certificate SAN does not include the Service DNS name.
 
 ## Rules
 
 - No real AWS resources or credentials.
-- Pin the AWS Emulator release, image digest, and RPM version.
+- Pin the AWS Emulator release, RPM checksum, base image digest, and Python deps.
 - Disable telemetry.
 - Keep the control plane and data plane separate: this lab is control plane only.
 - Do not test IAM or policy security against the emulator.
 - Update the README Mermaid diagram if the implementation changes the architecture.
 - Update the umbrella handoff when the lab state changes.
 
-## Next task
+## Commands
 
-1. Pin an AWS Emulator release.
-2. Build a Docker image from the pinned RPM.
-3. Add Docker Compose and minikube manifests.
-4. Mount a shared volume for the generated CA and credentials.
-5. Add bootstrap and smoke-test scripts.
-6. Document the in-memory reset and IAM limitations.
+```bash
+make up
+make test
+make down
+make lint
+make up-minikube
+make down-minikube
+```
+
+## Known constraints
+
+- SNS to SQS delivery requires a queue policy allowing `sns.amazonaws.com`.
+- Lambda requires an IAM role with a trust policy and waits for state `Active`.
+- DynamoDB creates tables asynchronously; use the `table_exists` waiter.
+- The emulator state is in-memory and resets on restart.

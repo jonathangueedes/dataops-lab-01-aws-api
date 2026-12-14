@@ -1,0 +1,19 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aws-emulator
+  namespace: dataops-lab-01
+spec:
+  podSelector:
+    matchLabels:
+      app: aws-emulator
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dataops-lab-01
+      ports:
+        - protocol: TCP
+          port: 9297

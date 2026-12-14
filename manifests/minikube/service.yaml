@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: aws-emulator
+  namespace: dataops-lab-01
+  labels:
+    app: aws-emulator
+spec:
+  selector:
+    app: aws-emulator
+  ports:
+    - name: https
+      port: 9297
+      targetPort: 9297
