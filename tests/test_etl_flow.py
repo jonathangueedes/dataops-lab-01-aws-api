@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import csv
 import io
 import json
 import time
 import uuid
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 
 LANDING_BUCKET = "landing"
@@ -125,7 +126,7 @@ def test_etl_success_flow(s3, sqs, dynamodb):
     suffix = uuid.uuid4().hex[:8]
     table_name = f"orders_{suffix}"
     key = f"{table_name}.csv"
-    bronze_key = f"{table_name}/{table_name}.csv"
+    bronze_key = f"{table_name}/{table_name}.parquet"
     csv_body = (
         "id,name,amount\n"
         "1, Ana ,10.5\n"
@@ -150,16 +151,26 @@ def test_etl_success_flow(s3, sqs, dynamodb):
         assert catalog["bronze_key"] == bronze_key
         assert catalog["source_bucket"] == LANDING_BUCKET
         assert catalog["source_key"] == key
-        assert catalog["engine"] in {"duckdb", "pandas", "stdlib-csv"}
+        assert catalog["engine"] in {
+            "duckdb-parquet",
+            "pandas-parquet",
+            "stdlib-parquet",
+        }
         assert catalog["run_id"]
         assert catalog["started_at"]
         assert catalog["finished_at"]
 
         bronze = s3.get_object(Bucket=BRONZE_BUCKET, Key=bronze_key)["Body"].read()
-        rows = list(csv.DictReader(io.StringIO(bronze.decode())))
+        assert bronze[:4] == b"PAR1"
+        assert bronze[-4:] == b"PAR1"
+        table = pq.read_table(io.BytesIO(bronze))
+        assert table.column_names == ["id", "name", "amount"]
+        assert all(field.type == pa.string() for field in table.schema)
+        rows = table.to_pylist()
         assert len(rows) == 3
         assert {row["name"] for row in rows} == {"Ana", "Bruno", "Diego"}
         assert {row["id"] for row in rows} == {"1", "3", "5"}
+        assert {row["amount"] for row in rows} == {"10.5", "30.0", "50.0"}
         assert all(row["name"] and row["amount"] for row in rows)
 
         notification = _wait_for_notification(

@@ -15,9 +15,9 @@ Before changing anything, read the umbrella context:
 Run the official AWS Emulator locally and provide a reproducible AWS API control plane for the other labs.
 
 In scope: S3, SQS, SNS, DynamoDB, Lambda, Step Functions, an event-driven ETL reference
-flow (S3 landing → SQS → Lambda → Step Functions → S3 bronze/DynamoDB catalog/SNS),
-the StackPort web console (community project pinned by tag+digest), generated
-CA/credentials, smoke tests, Docker Compose, minikube.
+flow (S3 landing → SQS → Lambda → Step Functions → S3 bronze Parquet + DynamoDB
+catalog + SNS), the StackPort web console (community project pinned by tag+digest),
+generated CA/credentials, smoke tests, Docker Compose, minikube.
 
 ## Current state
 
@@ -61,8 +61,11 @@ make down-minikube
   emulator enforces identity-based policies for Lambda execution roles, so the ETL role
   needs explicit S3/SQS/SNS/DynamoDB/Step Functions/Lambda permissions.
 - DynamoDB creates tables asynchronously; use the `table_exists` waiter.
-- The embedded Lambda runtime has no DuckDB/pandas; the cleaning handler falls back to
-  Python's stdlib `csv` module. Keep `lambdas/common.py` packaged with each handler zip.
+- The embedded Lambda runtime is CPython 3.12 without DuckDB/pandas/pyarrow/numpy or
+  ctypes; the cleaning handler uses stdlib `csv` plus the pure-Python Parquet writer in
+  `lambdas/parquet_writer.py` (UTF-8 string columns, uncompressed, one row group). Keep
+  `common.py` and `parquet_writer.py` packaged in each handler zip. Tests read the
+  bronze Parquet with PyArrow (`pyarrow==26.0.1`).
 - SNS email subscriptions are accepted/published but not delivered by the emulator; use
   the `etl-notifications-sink` queue to verify notifications locally.
 - The emulator state is in-memory and resets on restart.

@@ -12,6 +12,7 @@ Pinned on 2026-12-14; StackPort console added on 2026-12-17.
 | Python | 3.12+ (tested on 3.13.18) | Local test venv |
 | boto3 | `1.44.23` | `requirements.txt` |
 | botocore | `1.44.23` | `requirements.txt` |
+| pyarrow | `26.0.1` | `requirements.txt`; tests read bronze Parquet |
 | pytest | `9.2.0` | `requirements.txt` |
 
 ## Upgrade notes

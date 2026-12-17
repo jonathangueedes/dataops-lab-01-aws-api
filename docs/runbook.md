@@ -84,9 +84,9 @@ Quick end-to-end check in the browser:
    1,Ana,10
    ```
 2. **DynamoDB → etl-catalog**: item `demo_orders` transitions to `SUCCESS`
-   (`rows_in=4`, `rows_out=2`, `rows_dropped=2`, `engine=stdlib-csv`).
-3. **S3 → bronze**: object `demo_orders/demo_orders.csv` contains only the two
-   valid, deduplicated rows.
+   (`rows_in=4`, `rows_out=2`, `rows_dropped=2`, `engine=stdlib-parquet`).
+3. **S3 → bronze**: object `demo_orders/demo_orders.parquet` contains the two
+   valid, deduplicated rows as Parquet (UTF-8 string columns).
 4. **Step Functions → etl-pipeline**: a `SUCCEEDED` execution appears.
 5. **SNS → etl-notifications** / **SQS → etl-notifications-sink**: success
    notification payload is visible.
@@ -140,14 +140,33 @@ else:
 PY
 ```
 
-The cleaned object is written to `s3://bronze/demo_orders/demo_orders.csv`. An
-unsupported file such as `bad.txt` follows the failure branch: catalog status `FAILED`,
-SNS failure notification, no bronze object.
+The cleaned object is written as Parquet to
+`s3://bronze/demo_orders/demo_orders.parquet`. To verify the file with PyArrow:
+
+```bash
+.venv/bin/python - <<'PY'
+import io, boto3
+import pyarrow.parquet as pq
+
+data = boto3.client("s3").get_object(
+    Bucket="bronze", Key="demo_orders/demo_orders.parquet"
+)["Body"].read()
+table = pq.read_table(io.BytesIO(data))
+print(table.schema)
+print(table.to_pylist())
+PY
+```
+
+An unsupported file such as `bad.txt` follows the failure branch: catalog status
+`FAILED`, SNS failure notification, no bronze object.
 
 Notes:
 
-- The local Lambda runtime has no DuckDB/pandas; the success catalog item reports
-  `engine: stdlib-csv`. The handler automatically uses DuckDB or pandas when available.
+- The local Lambda runtime has no DuckDB/pandas/pyarrow/ctypes; the success catalog item
+  reports `engine: stdlib-parquet`. The handler uses DuckDB or pandas automatically when
+  installed on a real Lambda layer/container.
+- The local pure-Python writer stores one row group with uncompressed UTF-8 string
+  columns and `ContentType=application/vnd.apache.parquet`.
 - The SNS email subscription is accepted by the emulator, but no real email is sent. The
   `etl-notifications-sink` queue receives the published JSON payload for local checks.
 - Give the event source mapping a moment after `make up` to start polling; an upload sent
@@ -168,8 +187,9 @@ Notes:
   `landing-events` event source mapping is enabled; wait a few seconds for polling.
 - **No `etl-notifications-sink` message**: check the topic subscription and queue policy,
   and check `etl-catalog` to see whether the execution reached `SUCCESS`/`FAILED`.
-- **Catalog shows `engine: stdlib-csv`**: expected locally; the emulator Lambda runtime
-  does not include DuckDB or pandas.
+- **Catalog shows `engine: stdlib-parquet`**: expected locally; the emulator Lambda
+  runtime does not include DuckDB, pandas, or pyarrow. The stdlib path uses the pure
+  Python Parquet writer in `lambdas/parquet_writer.py`.
 - **StackPort console does not start or port 8088 is busy**: check
   `docker compose -f manifests/compose/docker-compose.yml logs stackport`; set
   `STACKPORT_UI_PORT` in `.env` to another free port and run `make up` again.

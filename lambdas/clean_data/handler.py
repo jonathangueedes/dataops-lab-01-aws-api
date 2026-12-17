@@ -21,12 +21,12 @@ def handler(event, context):
     result = clean_csv_bytes(body)
 
     bronze_bucket = os.environ.get("BRONZE_BUCKET", "bronze")
-    bronze_key = f"{table_name}/{Path(key).name}"
+    bronze_key = f"{table_name}/{Path(key).stem}.parquet"
     s3.put_object(
         Bucket=bronze_bucket,
         Key=bronze_key,
         Body=result["data"],
-        ContentType="text/csv",
+        ContentType="application/vnd.apache.parquet",
     )
 
     return {

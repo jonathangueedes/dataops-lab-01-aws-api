@@ -171,10 +171,15 @@ flowchart LR
 
 - Provisioned idempotently by `scripts/bootstrap_etl.py`.
 - CSV landing files are cleaned (trim, drop null/empty rows, deduplicate) using DuckDB
-  then pandas then stdlib `csv` fallback; the local emulator Lambda runtime uses stdlib.
+  then pandas then stdlib `csv` fallback; the local emulator Lambda runtime uses stdlib
+  plus the pure-Python Parquet writer (`lambdas/parquet_writer.py`).
+- Bronze output is Parquet (`s3://bronze/<table_name>/<filename>.parquet`,
+  `ContentType=application/vnd.apache.parquet`); catalog engine values are
+  `duckdb-parquet`, `pandas-parquet`, or `stdlib-parquet`.
 - Catalog status transitions `IN_PROGRESS` → `SUCCESS` or `FAILED`; failure branch ends
   in the `ETLFailed` state; SNS notification is sent in both cases.
-- Tests live in `tests/test_etl_flow.py`.
+- Tests live in `tests/test_etl_flow.py`; the success test reads the bronze object with
+  PyArrow and checks schema/rows.
 
 ## Web console extension
 

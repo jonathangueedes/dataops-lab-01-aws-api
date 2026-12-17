@@ -11,6 +11,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from parquet_writer import encode_utf8_parquet
+
 NULL_TOKENS = {"", "null", "none", "nan", "na", "n/a", "undefined"}
 
 
@@ -96,19 +98,16 @@ def _clean_with_stdlib(data: bytes) -> dict:
     if not cleaned_rows:
         raise ValueError("no valid rows remain after cleaning")
 
-    output = io.StringIO()
-    writer = csv.writer(output, lineterminator="\n")
-    writer.writerow(headers)
-    writer.writerows(cleaned_rows)
+    data = encode_utf8_parquet(headers, cleaned_rows)
     return {
-        "data": output.getvalue().encode("utf-8"),
+        "data": data,
         "rows_in": rows_in,
         "rows_out": len(cleaned_rows),
         "rows_dropped": dropped_missing + dropped_duplicates,
         "rows_dropped_missing": dropped_missing,
         "rows_dropped_duplicates": dropped_duplicates,
         "columns": headers,
-        "engine": "stdlib-csv",
+        "engine": "stdlib-parquet",
     }
 
 
@@ -143,15 +142,21 @@ def _clean_with_pandas(data: bytes) -> dict:
     if frame.empty:
         raise ValueError("no valid rows remain after cleaning")
 
+    columns = [str(column) for column in frame.columns]
+    rows = [
+        [str(value) for value in row]
+        for row in frame.itertuples(index=False, name=None)
+    ]
+    data = encode_utf8_parquet(columns, rows)
     return {
-        "data": frame.to_csv(index=False).encode("utf-8"),
+        "data": data,
         "rows_in": rows_in,
         "rows_out": len(frame),
         "rows_dropped": dropped_missing + dropped_duplicates,
         "rows_dropped_missing": dropped_missing,
         "rows_dropped_duplicates": dropped_duplicates,
-        "columns": list(frame.columns),
-        "engine": "pandas",
+        "columns": columns,
+        "engine": "pandas-parquet",
     }
 
 
@@ -160,7 +165,7 @@ def _clean_with_duckdb(data: bytes) -> dict:
 
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input.csv"
-        target = Path(tmp) / "clean.csv"
+        target = Path(tmp) / "clean.parquet"
         source.write_bytes(data)
 
         connection = duckdb.connect()
@@ -188,8 +193,10 @@ def _clean_with_duckdb(data: bytes) -> dict:
 
         rows_in = connection.execute("SELECT count(*) FROM raw").fetchone()[0]
         rows_out = connection.execute("SELECT count(*) FROM clean").fetchone()[0]
+        if rows_out == 0:
+            raise ValueError("no valid rows remain after cleaning")
         connection.execute(
-            f"COPY clean TO '{target.as_posix()}' (HEADER, DELIMITER ',')"
+            f"COPY clean TO '{target.as_posix()}' (FORMAT PARQUET)"
         )
         return {
             "data": target.read_bytes(),
@@ -199,16 +206,18 @@ def _clean_with_duckdb(data: bytes) -> dict:
             "rows_dropped_missing": None,
             "rows_dropped_duplicates": None,
             "columns": columns,
-            "engine": "duckdb",
+            "engine": "duckdb-parquet",
         }
 
 
 def clean_csv_bytes(data: bytes) -> dict:
-    """Clean CSV using DuckDB, then pandas, then the stdlib fallback.
+    """Clean CSV and return Parquet bytes using DuckDB, then pandas, then stdlib.
 
-    The embedded AWS Emulator Lambda runtime does not ship native packages such as
-    duckdb/pandas, so the stdlib path is the active one locally. On real AWS, attach a
-    layer/container with duckdb or pandas and the handler will use it automatically.
+    The embedded AWS Emulator Lambda runtime is CPython 3.12 without native
+    packages such as duckdb/pandas/pyarrow, so the stdlib path (with the pure
+    Python Parquet writer in parquet_writer.py) is the active one locally. On real
+    AWS, attach a layer/container with DuckDB or pandas and the handler uses it
+    automatically.
     """
     try:
         import duckdb  # noqa: F401

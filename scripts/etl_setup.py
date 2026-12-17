@@ -42,6 +42,7 @@ def _build_lambda_zip(handler_dir: str) -> bytes:
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(LAMBDAS_DIR / "common.py", "common.py")
+        archive.write(LAMBDAS_DIR / "parquet_writer.py", "parquet_writer.py")
         archive.write(LAMBDAS_DIR / handler_dir / "handler.py", "handler.py")
     return buffer.getvalue()
 

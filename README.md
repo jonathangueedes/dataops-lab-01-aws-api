@@ -59,8 +59,8 @@ service together:
 5. `PreUpdateCatalog` (`etl-pre-update-catalog`) reads object metadata, records the table
    in DynamoDB `etl-catalog` with status `IN_PROGRESS`, and stores the `run_id`.
 6. `CleanData` (`etl-clean-data`) reads the landing CSV, trims values, removes rows with
-   null/empty fields, drops duplicate rows, and writes the result to
-   `s3://bronze/<table_name>/<filename>.csv`.
+   null/empty fields, drops duplicate rows, and writes the result as Parquet to
+   `s3://bronze/<table_name>/<filename>.parquet`.
 7. On success, `UpdateCatalogSuccess` writes status `SUCCESS` and metrics (`rows_in`,
    `rows_out`, `rows_dropped`, `columns`, `engine`) to `etl-catalog`; then
    `NotifySuccess` publishes to the `etl-notifications` SNS topic.
@@ -74,17 +74,28 @@ become `_`). The SNS topic has an email subscription (`NOTIFICATION_EMAIL`, defa
 assert delivery. The emulator accepts the email subscription and publish calls but does
 not deliver real emails.
 
-The cleaning handler auto-detects the engine at runtime:
+The cleaning handler auto-detects the engine at runtime and always writes Parquet:
 
-- **DuckDB** if installed (ideal on real AWS via a layer/container image),
-- **pandas** fallback if installed,
-- **stdlib `csv`** fallback, active in the local emulator because its embedded Lambda
-  runtime does not ship DuckDB or pandas.
+- **DuckDB** if installed (ideal on real AWS via a layer/container image) writes Parquet
+  directly with `COPY ... (FORMAT PARQUET)`;
+- **pandas** fallback if installed cleans in pandas and serializes with the Parquet
+  writer;
+- **stdlib `csv` + pure-Python Parquet writer** (`lambdas/parquet_writer.py`) is active
+  in the local emulator because its embedded Lambda runtime is CPython 3.12 without
+  DuckDB, pandas, pyarrow, or ctypes.
+
+The local writer emits valid Parquet files with UTF-8 string columns, required fields,
+one row group, and uncompressed PLAIN data pages. They are readable by PyArrow, DuckDB,
+pandas, Spark, Trino, and Athena. `ContentType` is
+`application/vnd.apache.parquet` and catalog `engine` reports `stdlib-parquet`,
+`duckdb-parquet`, or `pandas-parquet`. Downstream layers can cast numeric columns or
+change compression/schema when needed.
 
 The cleaning rules are intentionally simple and didactic: header whitespace is trimmed;
 row values are trimmed; rows with any `null`-like token (`null`, `none`, `nan`, `na`,
 `n/a`, `undefined`, or empty) are dropped; exact duplicate rows are removed; if no valid
-rows remain the execution fails with a clear error. Only `.csv` objects are supported.
+rows remain the execution fails with a clear error. Only `.csv` objects are supported as
+landing input.
 
 ## Web console — StackPort
 
@@ -117,7 +128,9 @@ End-to-end walkthrough through the UI:
    Step Functions `etl-pipeline`.
 3. Open **DynamoDB** → `etl-catalog` → item `demo_orders`: status moves from
    `IN_PROGRESS` to `SUCCESS` with `rows_in=4`, `rows_out=2`, `rows_dropped=2`.
-4. Open **S3** → `bronze` → `demo_orders/demo_orders.csv` to see the cleaned rows.
+4. Open **S3** → `bronze` → `demo_orders/demo_orders.parquet` to see the cleaned
+   Parquet object (download/inspect with PyArrow or DuckDB; the console lists its size
+   and metadata).
 5. Open **Step Functions** → `etl-pipeline` to inspect the execution history.
 6. Open **SNS** → `etl-notifications` and **SQS** → `etl-notifications-sink`
    to inspect the success notification (the emulator does not send real email).
@@ -183,7 +196,7 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 | DynamoDB table | `etl-catalog` | Table metadata and ETL status by `table_name` |
 | Lambda | `etl-start` | Starts the state machine from SQS events |
 | Lambda | `etl-pre-update-catalog` | Writes `IN_PROGRESS` metadata |
-| Lambda | `etl-clean-data` | Cleans CSV and writes to `bronze` |
+| Lambda | `etl-clean-data` | Cleans CSV and writes Parquet to `bronze` |
 | Lambda | `etl-update-catalog` | Writes `SUCCESS`/`FAILED` status and metrics |
 | Lambda | `etl-notify` | Publishes to SNS |
 | Step Functions | `etl-pipeline` | Orchestrates success and failure branches |
@@ -197,6 +210,7 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 ├── requirements.txt
 ├── lambdas/
 │   ├── common.py
+│   ├── parquet_writer.py
 │   ├── start_etl/handler.py
 │   ├── pre_update_catalog/handler.py
 │   ├── clean_data/handler.py
@@ -248,7 +262,7 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 | Lambda | Create Python 3.12 function, wait active, invoke |
 | Step Functions | Create state machine, start execution, reach `SUCCEEDED` |
 | S3 → SQS → Lambda → SFN | Landing upload triggers `etl-start` and runs `etl-pipeline` |
-| ETL success path | Catalog reaches `SUCCESS`, cleaned object written to `bronze`, SNS notification delivered |
+| ETL success path | Catalog reaches `SUCCESS`, cleaned Parquet object written to `bronze` and readable by PyArrow, SNS notification delivered |
 | ETL failure path | Unsupported file reaches `FAILED`, no `bronze` object, SNS failure notification delivered |
 | StackPort console | `/api/health` connected to `aws-emulator`; S3 buckets, DynamoDB tables, Lambda functions, and state machines listed |
 
@@ -266,9 +280,10 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 - No prebuilt image; built from a pinned RPM checksum.
 - Telemetry disabled in the image and manifests.
 - Emulator certificate SAN does not cover the in-cluster Service DNS name.
-- The embedded Lambda runtime has no DuckDB/pandas/numpy; `clean_data` uses the stdlib
-  CSV fallback locally. Install DuckDB or pandas in a real AWS Lambda layer/container to
-  use those paths.
+- The embedded Lambda runtime has no DuckDB/pandas/pyarrow/numpy and no `ctypes`;
+  `clean_data` uses the stdlib CSV cleaning + pure-Python Parquet writer locally
+  (UTF-8 string columns, uncompressed). On a real AWS Lambda layer/container with
+  DuckDB or pandas it automatically uses those engines instead.
 - SNS email subscriptions are accepted and published but not delivered by the emulator;
   tests use `etl-notifications-sink` to verify notifications.
 
