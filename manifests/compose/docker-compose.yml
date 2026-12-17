@@ -7,6 +7,8 @@ services:
     command: ["-p", "9297"]
     ports:
       - "127.0.0.1:9297:9297"
+      # StackPort shares this network namespace, so its console port is published here.
+      - "127.0.0.1:${STACKPORT_UI_PORT:-8088}:8080"
     environment:
       HOME: /home/emulator
       EMULATOR_BIND_ADDRESS: "0.0.0.0"
@@ -28,3 +30,43 @@ services:
     cap_drop:
       - ALL
     mem_limit: 2g
+
+  stackport:
+    image: davireis/stackport:0.4.16@sha256:65aa8402c2340da856b84e6a6e500e274d7616645034756e73dfa9edb0649b58
+    # The emulator certificate only covers loopback names, so StackPort joins its
+    # network namespace and reaches it on 127.0.0.1:9297.
+    network_mode: "service:aws-emulator"
+    user: "1000:1000"
+    environment:
+      HOME: /tmp
+      AWS_ENDPOINT_URL: https://127.0.0.1:9297
+      AWS_REGION: us-east-1
+      STACKPORT_AWS_EMULATOR_DIR: /home/stackport/.aws/emulator
+      STACKPORT_DATA_DIR: /tmp/stackport
+      STACKPORT_ALLOW_WRITES: "${STACKPORT_ALLOW_WRITES:-true}"
+      STACKPORT_LEARN: "${STACKPORT_LEARN:-true}"
+    volumes:
+      - ../../.runtime/aws-emulator:/home/stackport/.aws/emulator:ro,z
+    depends_on:
+      aws-emulator:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/health')"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: 512m

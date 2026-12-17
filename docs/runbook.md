@@ -3,24 +3,27 @@
 ## Start and stop
 
 ```bash
-make up      # build, start Compose, wait for health, bootstrap baseline + ETL resources
-make test    # run smoke tests (12 tests)
+make up      # build, start Compose (emulator + StackPort), bootstrap baseline + ETL resources
+make test    # run smoke tests (13 tests)
 make down    # stop and remove runtime state
 ```
+
+The StackPort web console is available at **http://127.0.0.1:8088** after
+`make up`. Override the port with `STACKPORT_UI_PORT` in `.env`.
 
 Optional configuration comes from `.env` (see `.env.example`), which `make up` and
 `make up-minikube` load automatically:
 
 ```bash
 cp .env.example .env
-# edit NOTIFICATION_EMAIL to test a different SNS email subscription
+# edit NOTIFICATION_EMAIL, STACKPORT_UI_PORT, or STACKPORT_ALLOW_WRITES
 ```
 
 Minikube path:
 
 ```bash
 minikube start
-make up-minikube
+make up-minikube   # also port-forwards the console on 127.0.0.1:8088
 make test
 make down-minikube
 ```
@@ -63,6 +66,43 @@ Created by `scripts/bootstrap_etl.py` (also run by `make up` / `make up-minikube
 
 Bootstrap is idempotent; re-running `python scripts/bootstrap_etl.py` updates the
 functions, policies, state machine, and S3 notification in place.
+
+## Web console — StackPort
+
+StackPort is included in the Compose stack and as a sidecar in minikube. Open
+**http://127.0.0.1:8088** after `make up` / `make up-minikube`.
+
+Quick end-to-end check in the browser:
+
+1. **S3 → landing → Upload object**: upload a CSV with header and data, e.g.
+   `demo_orders.csv`:
+   ```csv
+   id,name,amount
+   1,Ana,10
+   2,,20
+   3,Bruno,30
+   1,Ana,10
+   ```
+2. **DynamoDB → etl-catalog**: item `demo_orders` transitions to `SUCCESS`
+   (`rows_in=4`, `rows_out=2`, `rows_dropped=2`, `engine=stdlib-csv`).
+3. **S3 → bronze**: object `demo_orders/demo_orders.csv` contains only the two
+   valid, deduplicated rows.
+4. **Step Functions → etl-pipeline**: a `SUCCEEDED` execution appears.
+5. **SNS → etl-notifications** / **SQS → etl-notifications-sink**: success
+   notification payload is visible.
+6. Repeat with an unsupported file such as `bad_demo.txt`: catalog and execution
+   become `FAILED`, no bronze object, and the failure notification is published.
+
+Useful console details:
+
+- Health/config API (JSON): `curl http://127.0.0.1:8088/api/health`
+- The console uses the emulator's generated CA/credentials automatically.
+- Set `STACKPORT_ALLOW_WRITES=false` in `.env` for a read-only console.
+- Logs: `docker compose -f manifests/compose/docker-compose.yml logs -f stackport`
+- The console is third-party (MIT) and has no authentication; it is published
+  only on `127.0.0.1`. Do not expose it to a network.
+- On minikube, the console is a sidecar in the emulator pod and reaches the API
+  through `127.0.0.1:9297` (same pod network namespace).
 
 ## Event-driven ETL
 
@@ -130,6 +170,13 @@ Notes:
   and check `etl-catalog` to see whether the execution reached `SUCCESS`/`FAILED`.
 - **Catalog shows `engine: stdlib-csv`**: expected locally; the emulator Lambda runtime
   does not include DuckDB or pandas.
+- **StackPort console does not start or port 8088 is busy**: check
+  `docker compose -f manifests/compose/docker-compose.yml logs stackport`; set
+  `STACKPORT_UI_PORT` in `.env` to another free port and run `make up` again.
+- **StackPort shows a connection/TLS error**: confirm `make up` finished; the
+  console must reach the emulator on `127.0.0.1:9297`, and the credentials/CA
+  files under `.runtime/aws-emulator/9297/` must be readable. Re-running
+  `make up` recreates the files after an emulator restart.
 - **Minikube port-forward fails**: check the NetworkPolicy. The emulator
   certificate only covers `localhost`/`127.0.0.1`; use the port-forward path.
 
@@ -138,6 +185,8 @@ Notes:
 - IAM identity policies are partially enforced for Lambda execution roles in the
   emulator, but it is not a full AWS security sandbox (KMS, condition-key, and
   account-level policy semantics are incomplete). Do not use it for security testing.
+- StackPort has no login and write operations are enabled by default. It is bound
+  to `127.0.0.1` only; never expose port `8088` publicly.
 - Do not use real AWS credentials or customer data.
 - Keep the emulator private; it listens on localhost in Compose.
 - Telemetry is disabled in the image and manifests.

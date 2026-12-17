@@ -16,20 +16,25 @@ Run the official AWS Emulator locally and provide a reproducible AWS API control
 
 In scope: S3, SQS, SNS, DynamoDB, Lambda, Step Functions, an event-driven ETL reference
 flow (S3 landing → SQS → Lambda → Step Functions → S3 bronze/DynamoDB catalog/SNS),
-generated CA/credentials, smoke tests, Docker Compose, minikube.
+the StackPort web console (community project pinned by tag+digest), generated
+CA/credentials, smoke tests, Docker Compose, minikube.
 
 ## Current state
 
-Implemented. The Compose path is tested with `make up`, `make test` (12 tests), and
+Implemented. The Compose path is tested with `make up`, `make test` (13 tests), and
 `make down`. The event-driven ETL pipeline is provisioned by `scripts/bootstrap_etl.py`
-and covered by `tests/test_etl_flow.py`. The minikube manifests are present; the host
-test path uses `kubectl port-forward` because the generated certificate SAN does not
-include the Service DNS name.
+and covered by `tests/test_etl_flow.py`. StackPort `v0.4.16` is included in Compose and
+as a minikube sidecar, published at `http://127.0.0.1:8088` and covered by
+`tests/test_console.py`. The minikube manifests are present and tested with
+`make up-minikube` / `make test` / `make down-minikube`; the host test path uses
+`kubectl port-forward` for ports 9297 and 8088 because the generated certificate SAN
+does not include the Service DNS name.
 
 ## Rules
 
 - No real AWS resources or credentials.
-- Pin the AWS Emulator release, RPM checksum, base image digest, and Python deps.
+- Pin the AWS Emulator release, RPM checksum, base image digest, community console
+  image tag+digest, and Python deps.
 - Disable telemetry.
 - Keep the control plane and data plane separate: this lab is control plane only.
 - Do not test IAM or policy security against the emulator.
@@ -61,3 +66,8 @@ make down-minikube
 - SNS email subscriptions are accepted/published but not delivered by the emulator; use
   the `etl-notifications-sink` queue to verify notifications locally.
 - The emulator state is in-memory and resets on restart.
+- StackPort has no login; keep it bound to `127.0.0.1:${STACKPORT_UI_PORT:-8088}`.
+  It must share the emulator's network namespace (Compose `network_mode: service:aws-emulator`
+  or minikube sidecar) because the emulator certificate only covers loopback names, and
+  it reads the generated CA/credentials from `.runtime/aws-emulator` (Compose) or the
+  shared PVC (minikube).

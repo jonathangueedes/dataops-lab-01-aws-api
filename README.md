@@ -8,13 +8,15 @@
 
 ## Goal
 
-Run the official AWS Emulator locally and provide a reproducible AWS API control plane for the other labs, including an event-driven, Python-only ETL reference flow.
+Run the official AWS Emulator locally and provide a reproducible AWS API control plane for the other labs, including an event-driven, Python-only ETL reference flow and a local web console (StackPort).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   CLI["AWS CLI / boto3 / pytest"] -->|"HTTPS + SigV4"| EMU["AWS Emulator :9297"]
+  BROWSER["Browser"] -->|"HTTP :8088"| SP["StackPort console"]
+  SP -->|"HTTPS + SigV4 (shared loopback)"| EMU
 
   subgraph BASELINE["Baseline resources"]
     EMU --> S3[("S3 lab-raw / lab-curated")]
@@ -42,6 +44,7 @@ flowchart LR
   end
 
   EMU -. "generated CA + credentials" .-> CLI
+  EMU -. "generated CA + credentials" .-> SP
 ```
 
 ## Event-driven ETL flow
@@ -83,16 +86,60 @@ row values are trimmed; rows with any `null`-like token (`null`, `none`, `nan`, 
 `n/a`, `undefined`, or empty) are dropped; exact duplicate rows are removed; if no valid
 rows remain the execution fails with a clear error. Only `.csv` objects are supported.
 
+## Web console — StackPort
+
+The Compose stack and minikube manifest include
+[StackPort](https://github.com/DaviReisVieira/stackport) `v0.4.16`, a community
+web console for AWS Emulator (MIT; not affiliated with AWS). It is part of
+`make up` and is available at:
+
+- **http://127.0.0.1:8088** (override with `STACKPORT_UI_PORT` in `.env`)
+
+The console connects to the emulator's HTTPS API using the generated CA and
+credentials; no keys need to be copied. It exposes dedicated views for S3,
+DynamoDB, SQS, SNS, Lambda, Step Functions, IAM, and an API Explorer, with
+write operations enabled by default (`STACKPORT_ALLOW_WRITES=false` for
+read-only).
+
+End-to-end walkthrough through the UI:
+
+1. Open **S3** → `landing` → upload a CSV (for example `demo_orders.csv`):
+
+   ```csv
+   id,name,amount
+   1,Ana,10
+   2,,20
+   3,Bruno,30
+   1,Ana,10
+   ```
+
+2. The S3 `ObjectCreated` notification triggers `landing-events` → `etl-start` →
+   Step Functions `etl-pipeline`.
+3. Open **DynamoDB** → `etl-catalog` → item `demo_orders`: status moves from
+   `IN_PROGRESS` to `SUCCESS` with `rows_in=4`, `rows_out=2`, `rows_dropped=2`.
+4. Open **S3** → `bronze` → `demo_orders/demo_orders.csv` to see the cleaned rows.
+5. Open **Step Functions** → `etl-pipeline` to inspect the execution history.
+6. Open **SNS** → `etl-notifications` and **SQS** → `etl-notifications-sink`
+   to inspect the success notification (the emulator does not send real email).
+
+Uploading a non-CSV such as `bad_demo.txt` follows the failure branch: catalog
+`FAILED`, Step Functions execution `FAILED`, SNS failure message, no bronze
+object. The console has no login and is published only on `127.0.0.1`; do not
+expose it to a network. See [docs/console.md](docs/console.md) for the project
+evaluation and integration notes.
+
 ## Quickstart — Docker Compose
 
 ```bash
-make up     # build image, start emulator, wait for health, bootstrap resources
-make test   # pytest smoke tests
+make up     # build image, start emulator + StackPort, bootstrap resources
+make test   # pytest smoke tests (13 tests)
 make down   # stop and remove runtime state
 ```
 
+Open **http://127.0.0.1:8088** for the StackPort console.
+
 The emulator is **in-memory**: stopping it deletes all resources. `make up` recreates
-the baseline resources.
+the baseline resources (StackPort comes up automatically).
 
 Generated CA and credentials are written to `.runtime/aws-emulator/9297/` and are
 ignored by Git. They change on every start.
@@ -101,10 +148,12 @@ ignored by Git. They change on every start.
 
 ```bash
 minikube start
-make up-minikube   # build, load image, apply manifests, port-forward, bootstrap
+make up-minikube   # build, load image, apply manifests, port-forward 9297 + 8088, bootstrap
 make test
 make down-minikube
 ```
+
+The console is forwarded to **http://127.0.0.1:8088** on this path too.
 
 The generated certificate SAN covers `localhost`, `127.0.0.1`, and `::1` only.
 The minikube path therefore uses `kubectl port-forward` for host tests. In-cluster
@@ -176,8 +225,10 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 │   ├── test_sqs_sns.py
 │   ├── test_dynamodb.py
 │   ├── test_lambda_sfn.py
-│   └── test_etl_flow.py
+│   ├── test_etl_flow.py
+│   └── test_console.py
 ├── docs/
+│   ├── console.md
 │   ├── runbook.md
 │   └── versions.md
 ├── SPEC.md
@@ -199,10 +250,14 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 | S3 → SQS → Lambda → SFN | Landing upload triggers `etl-start` and runs `etl-pipeline` |
 | ETL success path | Catalog reaches `SUCCESS`, cleaned object written to `bronze`, SNS notification delivered |
 | ETL failure path | Unsupported file reaches `FAILED`, no `bronze` object, SNS failure notification delivered |
+| StackPort console | `/api/health` connected to `aws-emulator`; S3 buckets, DynamoDB tables, Lambda functions, and state machines listed |
 
-`make test` runs 12 pytest tests.
+`make test` runs 13 pytest tests.
 
 ## Limitations
+
+- StackPort is a community project (not an official AWS console); it has no login
+  and can mutate resources, so it is bound to `127.0.0.1` only.
 
 - IAM identity policies are partially enforced for Lambda execution roles in the
   emulator, but this is not a full security-boundary test bed (no complete KMS,
@@ -223,5 +278,6 @@ Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
 - [Lab charter](https://github.com/jonathangueedes/dataops/blob/main/labs/01-aws-api/README.md)
 - [Implementation specification](SPEC.md)
 - [Versions](docs/versions.md)
+- [Web console evaluation](docs/console.md)
 - [Runbook](docs/runbook.md)
 - [AWS Emulator evaluation](https://github.com/jonathangueedes/dataops/blob/main/docs/aws-emulator.md)

@@ -1,6 +1,6 @@
 # Versions
 
-Pinned on 2026-12-14.
+Pinned on 2026-12-14; StackPort console added on 2026-12-17.
 
 | Component | Version / pin | Notes |
 |---|---|---|
@@ -8,6 +8,7 @@ Pinned on 2026-12-14.
 | AWS Emulator | `1.0.1233-1` | RPM from `LTS/latest` |
 | AWS Emulator RPM SHA256 | `3cf84d5220171cb53a6668aef2548af9c718fe52489cb2c2f6456aa797c5cc4f` | Checksum pins the moving `LTS/latest` URL |
 | Built image | `dataops/aws-emulator:1.0.1233` | Local build |
+| StackPort | `davireis/stackport:0.4.16@sha256:65aa8402c2340da856b84e6a6e500e274d7616645034756e73dfa9edb0649b58` | Community web console (MIT), multi-arch manifest list |
 | Python | 3.12+ (tested on 3.13.18) | Local test venv |
 | boto3 | `1.44.23` | `requirements.txt` |
 | botocore | `1.44.23` | `requirements.txt` |

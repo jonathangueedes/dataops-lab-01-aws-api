@@ -174,7 +174,19 @@ flowchart LR
   then pandas then stdlib `csv` fallback; the local emulator Lambda runtime uses stdlib.
 - Catalog status transitions `IN_PROGRESS` → `SUCCESS` or `FAILED`; failure branch ends
   in the `ETLFailed` state; SNS notification is sent in both cases.
-- Tests live in `tests/test_etl_flow.py`; `make test` runs 12 tests total.
+- Tests live in `tests/test_etl_flow.py`.
+
+## Web console extension
+
+- StackPort `v0.4.16` (MIT, `davireis/stackport` image pinned by digest) provides a
+  local web console at `http://127.0.0.1:8088` (override with `STACKPORT_UI_PORT`).
+- Compose: separate `stackport` service sharing the emulator network namespace, with
+  the runtime credentials mounted read-only.
+- Minikube: sidecar container in the `aws-emulator` pod sharing loopback and the PVC;
+  `up-minikube.sh` forwards both 9297 and 8088.
+- `make test` runs 13 tests total; `tests/test_console.py` verifies the console health
+  endpoint and resource listing through the console API.
+- Evaluation and alternatives: `docs/console.md`.
 
 ## References
 

@@ -76,7 +76,64 @@ spec:
             limits:
               cpu: "1"
               memory: "2Gi"
+        - name: stackport
+          image: davireis/stackport:0.4.16@sha256:65aa8402c2340da856b84e6a6e500e274d7616645034756e73dfa9edb0649b58
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /tmp
+            - name: AWS_ENDPOINT_URL
+              value: https://127.0.0.1:9297
+            - name: AWS_REGION
+              value: us-east-1
+            - name: STACKPORT_AWS_EMULATOR_DIR
+              value: /var/run/aws-emulator
+            - name: STACKPORT_DATA_DIR
+              value: /tmp/stackport
+            - name: STACKPORT_ALLOW_WRITES
+              value: "true"
+            - name: STACKPORT_LEARN
+              value: "true"
+          ports:
+            - name: console
+              containerPort: 8080
+          volumeMounts:
+            - name: emulator-home
+              mountPath: /var/run/aws-emulator
+              readOnly: true
+            - name: stackport-tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: console
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: console
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
       volumes:
         - name: emulator-home
           persistentVolumeClaim:
             claimName: aws-emulator-home
+        - name: stackport-tmp
+          emptyDir:
+            sizeLimit: 64Mi
