@@ -8,21 +8,80 @@
 
 ## Goal
 
-Run the official AWS Emulator locally and provide a reproducible AWS API control plane for the other labs.
+Run the official AWS Emulator locally and provide a reproducible AWS API control plane for the other labs, including an event-driven, Python-only ETL reference flow.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   CLI["AWS CLI / boto3 / pytest"] -->|"HTTPS + SigV4"| EMU["AWS Emulator :9297"]
-  EMU --> S3[("S3")]
-  EMU --> SQS[("SQS")]
-  EMU --> SNS[("SNS")]
-  EMU --> DDB[("DynamoDB")]
-  EMU --> L["Lambda"]
-  EMU --> SFN["Step Functions"]
+
+  subgraph BASELINE["Baseline resources"]
+    EMU --> S3[("S3 lab-raw / lab-curated")]
+    EMU --> SQS[("SQS lab-events")]
+    EMU --> SNS[("SNS lab-alerts")]
+    EMU --> DDB[("DynamoDB lab-state")]
+    EMU --> ECHO["Lambda lab-echo"]
+    EMU --> PIPE["Step Functions lab-pipeline"]
+  end
+
+  subgraph ETL["Event-driven ETL"]
+    landing[("S3 landing")] -->|"ObjectCreated notification"| events[("SQS landing-events")]
+    events -->|"event source mapping"| start["Lambda etl-start"]
+    start -->|"StartExecution"| sfn["Step Functions etl-pipeline"]
+    sfn --> pre["Lambda pre_update_catalog"]
+    pre --> catalog[("DynamoDB etl-catalog")]
+    sfn --> clean["Lambda clean_data"]
+    clean --> bronze[("S3 bronze")]
+    sfn --> update["Lambda update_catalog"]
+    update --> catalog
+    sfn --> notify["Lambda notify"]
+    notify --> topic[("SNS etl-notifications")]
+    topic --> email["email subscription"]
+    topic --> sink[("SQS etl-notifications-sink")]
+  end
+
   EMU -. "generated CA + credentials" .-> CLI
 ```
+
+## Event-driven ETL flow
+
+The lab also provisions a complete event-driven pipeline that exercises every emulated
+service together:
+
+1. A CSV file is uploaded to the `landing` S3 bucket.
+2. The `s3:ObjectCreated:*` notification publishes an event to the `landing-events` SQS queue.
+3. The queue's Lambda event source mapping invokes `etl-start`.
+4. `etl-start` starts an execution of the `etl-pipeline` Step Functions state machine.
+5. `PreUpdateCatalog` (`etl-pre-update-catalog`) reads object metadata, records the table
+   in DynamoDB `etl-catalog` with status `IN_PROGRESS`, and stores the `run_id`.
+6. `CleanData` (`etl-clean-data`) reads the landing CSV, trims values, removes rows with
+   null/empty fields, drops duplicate rows, and writes the result to
+   `s3://bronze/<table_name>/<filename>.csv`.
+7. On success, `UpdateCatalogSuccess` writes status `SUCCESS` and metrics (`rows_in`,
+   `rows_out`, `rows_dropped`, `columns`, `engine`) to `etl-catalog`; then
+   `NotifySuccess` publishes to the `etl-notifications` SNS topic.
+8. On failure, the Catch branch runs `UpdateCatalogFailure` (status `FAILED`, `error`,
+   `cause`), then `NotifyFailure` publishes to SNS, and the execution ends in the
+   `ETLFailed` state.
+
+`table_name` is derived from the uploaded filename stem (lowercase, non-alphanumerics
+become `_`). The SNS topic has an email subscription (`NOTIFICATION_EMAIL`, default
+`dataops-lab@example.com`) and a local `etl-notifications-sink` SQS queue so tests can
+assert delivery. The emulator accepts the email subscription and publish calls but does
+not deliver real emails.
+
+The cleaning handler auto-detects the engine at runtime:
+
+- **DuckDB** if installed (ideal on real AWS via a layer/container image),
+- **pandas** fallback if installed,
+- **stdlib `csv`** fallback, active in the local emulator because its embedded Lambda
+  runtime does not ship DuckDB or pandas.
+
+The cleaning rules are intentionally simple and didactic: header whitespace is trimmed;
+row values are trimmed; rows with any `null`-like token (`null`, `none`, `nan`, `na`,
+`n/a`, `undefined`, or empty) are dropped; exact duplicate rows are removed; if no valid
+rows remain the execution fails with a clear error. Only `.csv` objects are supported.
 
 ## Quickstart — Docker Compose
 
@@ -60,12 +119,40 @@ clients using the Service DNS name need a sidecar or a TLS proxy.
 - Lambda: `lab-echo` (Python 3.12)
 - Step Functions: `lab-pipeline` (Pass state)
 
+## Event-driven ETL resources
+
+Created by `scripts/bootstrap_etl.py` (idempotent, run by `make up` and
+`make up-minikube`):
+
+| Resource | Name | Purpose |
+|---|---|---|
+| S3 bucket | `landing` | Source CSV landing zone |
+| S3 bucket | `bronze` | Cleaned CSV output |
+| SQS queue | `landing-events` | Receives S3 object-created notifications |
+| SQS queue | `etl-notifications-sink` | Local sink for SNS verification |
+| SNS topic | `etl-notifications` | Success/failure notifications (email + sink) |
+| DynamoDB table | `etl-catalog` | Table metadata and ETL status by `table_name` |
+| Lambda | `etl-start` | Starts the state machine from SQS events |
+| Lambda | `etl-pre-update-catalog` | Writes `IN_PROGRESS` metadata |
+| Lambda | `etl-clean-data` | Cleans CSV and writes to `bronze` |
+| Lambda | `etl-update-catalog` | Writes `SUCCESS`/`FAILED` status and metrics |
+| Lambda | `etl-notify` | Publishes to SNS |
+| Step Functions | `etl-pipeline` | Orchestrates success and failure branches |
+| IAM roles | `etl-lambda-role`, `etl-sfn-role` | Scoped invoke, S3, SQS, SNS, DynamoDB, SFN permissions |
+
 ## Repository layout
 
 ```text
 .
 ├── Dockerfile
 ├── requirements.txt
+├── lambdas/
+│   ├── common.py
+│   ├── start_etl/handler.py
+│   ├── pre_update_catalog/handler.py
+│   ├── clean_data/handler.py
+│   ├── update_catalog/handler.py
+│   └── notify/handler.py
 ├── manifests/
 │   ├── compose/docker-compose.yml
 │   └── minikube/{namespace,pvc,deployment,service,networkpolicy}.yaml
@@ -77,6 +164,8 @@ clients using the Service DNS name need a sidecar or a TLS proxy.
 │   ├── down-minikube.sh
 │   ├── wait-for-health.sh
 │   ├── bootstrap.py
+│   ├── bootstrap_etl.py
+│   ├── etl_setup.py
 │   ├── emulator_env.py
 │   ├── aws_helpers.py
 │   └── smoke-test.sh
@@ -86,7 +175,8 @@ clients using the Service DNS name need a sidecar or a TLS proxy.
 │   ├── test_s3.py
 │   ├── test_sqs_sns.py
 │   ├── test_dynamodb.py
-│   └── test_lambda_sfn.py
+│   ├── test_lambda_sfn.py
+│   └── test_etl_flow.py
 ├── docs/
 │   ├── runbook.md
 │   └── versions.md
@@ -106,14 +196,26 @@ clients using the Service DNS name need a sidecar or a TLS proxy.
 | DynamoDB | Create, wait active, put, get, delete |
 | Lambda | Create Python 3.12 function, wait active, invoke |
 | Step Functions | Create state machine, start execution, reach `SUCCEEDED` |
+| S3 → SQS → Lambda → SFN | Landing upload triggers `etl-start` and runs `etl-pipeline` |
+| ETL success path | Catalog reaches `SUCCESS`, cleaned object written to `bronze`, SNS notification delivered |
+| ETL failure path | Unsupported file reaches `FAILED`, no `bronze` object, SNS failure notification delivered |
+
+`make test` runs 12 pytest tests.
 
 ## Limitations
 
-- No IAM, bucket policy, or KMS policy enforcement. Do not use for security tests.
+- IAM identity policies are partially enforced for Lambda execution roles in the
+  emulator, but this is not a full security-boundary test bed (no complete KMS,
+  condition-key, or account-guardrail semantics). Do not use it for security testing.
 - In-memory, single account, single region, no persistence.
 - No prebuilt image; built from a pinned RPM checksum.
 - Telemetry disabled in the image and manifests.
 - Emulator certificate SAN does not cover the in-cluster Service DNS name.
+- The embedded Lambda runtime has no DuckDB/pandas/numpy; `clean_data` uses the stdlib
+  CSV fallback locally. Install DuckDB or pandas in a real AWS Lambda layer/container to
+  use those paths.
+- SNS email subscriptions are accepted and published but not delivered by the emulator;
+  tests use `etl-notifications-sink` to verify notifications.
 
 ## Links
 

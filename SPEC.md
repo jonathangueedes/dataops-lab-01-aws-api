@@ -147,6 +147,35 @@ The CA and credentials change on every start. Clients must read the current file
 - Shared-volume strategy for clients: PVC, sidecar, or init container.
 - Architecture: x86_64, aarch64, or both.
 
+## Event-driven ETL extension
+
+The implementation adds an event-driven reference pipeline on top of the baseline
+resources:
+
+```mermaid
+flowchart LR
+  landing[("S3 landing")] -->|"ObjectCreated"| q[("SQS landing-events")]
+  q -->|"event source mapping"| start["Lambda etl-start"]
+  start --> sfn["Step Functions etl-pipeline"]
+  sfn --> pre["Lambda pre_update_catalog"]
+  pre --> ddb[("DynamoDB etl-catalog")]
+  sfn --> clean["Lambda clean_data"]
+  clean --> bronze[("S3 bronze")]
+  sfn --> update["Lambda update_catalog"]
+  update --> ddb
+  sfn --> notify["Lambda notify"]
+  notify --> sns[("SNS etl-notifications")]
+  sns --> email["email subscription"]
+  sns --> sink[("SQS etl-notifications-sink")]
+```
+
+- Provisioned idempotently by `scripts/bootstrap_etl.py`.
+- CSV landing files are cleaned (trim, drop null/empty rows, deduplicate) using DuckDB
+  then pandas then stdlib `csv` fallback; the local emulator Lambda runtime uses stdlib.
+- Catalog status transitions `IN_PROGRESS` → `SUCCESS` or `FAILED`; failure branch ends
+  in the `ETLFailed` state; SNS notification is sent in both cases.
+- Tests live in `tests/test_etl_flow.py`; `make test` runs 12 tests total.
+
 ## References
 
 - `AGENTS.md`

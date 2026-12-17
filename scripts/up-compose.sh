@@ -4,6 +4,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
+if [[ -f .env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
 mkdir -p .runtime/aws-emulator
 chmod 700 .runtime/aws-emulator
 
@@ -16,3 +23,4 @@ if [[ ! -x .venv/bin/python ]]; then
 fi
 
 .venv/bin/python scripts/bootstrap.py
+.venv/bin/python scripts/bootstrap_etl.py

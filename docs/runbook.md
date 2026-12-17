@@ -3,9 +3,17 @@
 ## Start and stop
 
 ```bash
-make up      # build, start Compose, wait for health, bootstrap baseline resources
-make test    # run smoke tests
+make up      # build, start Compose, wait for health, bootstrap baseline + ETL resources
+make test    # run smoke tests (12 tests)
 make down    # stop and remove runtime state
+```
+
+Optional configuration comes from `.env` (see `.env.example`), which `make up` and
+`make up-minikube` load automatically:
+
+```bash
+cp .env.example .env
+# edit NOTIFICATION_EMAIL to test a different SNS email subscription
 ```
 
 Minikube path:
@@ -42,6 +50,69 @@ Created by `scripts/bootstrap.py`:
 - Lambda: `lab-echo` (Python 3.12)
 - Step Functions: `lab-pipeline` (Pass state)
 
+Created by `scripts/bootstrap_etl.py` (also run by `make up` / `make up-minikube`):
+
+- S3 buckets: `landing`, `bronze`
+- SQS queues: `landing-events`, `etl-notifications-sink`
+- SNS topic: `etl-notifications` (email subscription + `etl-notifications-sink`)
+- DynamoDB table: `etl-catalog` (key `table_name`)
+- IAM roles: `etl-lambda-role`, `etl-sfn-role`
+- Lambdas: `etl-start`, `etl-pre-update-catalog`, `etl-clean-data`,
+  `etl-update-catalog`, `etl-notify`
+- Step Functions: `etl-pipeline` with success and failure branches
+
+Bootstrap is idempotent; re-running `python scripts/bootstrap_etl.py` updates the
+functions, policies, state machine, and S3 notification in place.
+
+## Event-driven ETL
+
+Load the generated client environment, upload a CSV to `s3://landing`, and watch
+`etl-catalog` transition from `IN_PROGRESS` to `SUCCESS` or `FAILED`:
+
+```bash
+set -a
+if [[ -f .env ]]; then . ./.env; else . ./.env.example; fi
+set +a
+
+.venv/bin/python - <<'PY'
+import json, time, boto3
+
+s3 = boto3.client("s3")
+ddb = boto3.client("dynamodb")
+
+s3.put_object(
+    Bucket="landing",
+    Key="demo_orders.csv",
+    Body=b"id,name,amount\n1,Ana,10\n2,,20\n3,Bruno,30\n1,Ana,10\n",
+)
+
+for _ in range(60):
+    item = ddb.get_item(
+        TableName="etl-catalog",
+        Key={"table_name": {"S": "demo_orders"}},
+    ).get("Item")
+    if item and item["status"]["S"] in ("SUCCESS", "FAILED"):
+        print({k: list(v.values())[0] for k, v in item.items()})
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("timed out waiting for ETL")
+PY
+```
+
+The cleaned object is written to `s3://bronze/demo_orders/demo_orders.csv`. An
+unsupported file such as `bad.txt` follows the failure branch: catalog status `FAILED`,
+SNS failure notification, no bronze object.
+
+Notes:
+
+- The local Lambda runtime has no DuckDB/pandas; the success catalog item reports
+  `engine: stdlib-csv`. The handler automatically uses DuckDB or pandas when available.
+- The SNS email subscription is accepted by the emulator, but no real email is sent. The
+  `etl-notifications-sink` queue receives the published JSON payload for local checks.
+- Give the event source mapping a moment after `make up` to start polling; an upload sent
+  immediately can take a few seconds to trigger the state machine.
+
 ## Troubleshooting
 
 - **Container exits with permission denied**: the bind mount needs the SELinux
@@ -52,13 +123,21 @@ Created by `scripts/bootstrap.py`:
 - **SNS does not deliver to SQS**: the queue policy must allow
   `sns.amazonaws.com` to call `sqs:SendMessage` with the topic ARN condition.
 - **No credentials found**: run `make up` first; `.runtime/` is ignored by Git.
+- **Landing upload does not start the ETL**: confirm the bucket notification and queue
+  policy were configured by re-running `python scripts/bootstrap_etl.py`; check the
+  `landing-events` event source mapping is enabled; wait a few seconds for polling.
+- **No `etl-notifications-sink` message**: check the topic subscription and queue policy,
+  and check `etl-catalog` to see whether the execution reached `SUCCESS`/`FAILED`.
+- **Catalog shows `engine: stdlib-csv`**: expected locally; the emulator Lambda runtime
+  does not include DuckDB or pandas.
 - **Minikube port-forward fails**: check the NetworkPolicy. The emulator
   certificate only covers `localhost`/`127.0.0.1`; use the port-forward path.
 
 ## Security limitations
 
-- The emulator does **not** enforce IAM, bucket, or KMS policies like AWS. Do not
-  use it for security testing.
+- IAM identity policies are partially enforced for Lambda execution roles in the
+  emulator, but it is not a full AWS security sandbox (KMS, condition-key, and
+  account-level policy semantics are incomplete). Do not use it for security testing.
 - Do not use real AWS credentials or customer data.
 - Keep the emulator private; it listens on localhost in Compose.
 - Telemetry is disabled in the image and manifests.
